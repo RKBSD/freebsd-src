@@ -62,6 +62,7 @@ static enum {
 static cpu_quirk_install install_psci_bp_hardening;
 static cpu_quirk_install install_ssbd_workaround;
 static cpu_quirk_install install_thunderx_bcast_tlbi_workaround;
+static cpu_quirk_install install_cortex_a53_843419_workaround;
 
 static struct cpu_quirks cpu_quirks[] = {
 	{
@@ -87,6 +88,17 @@ static struct cpu_quirks cpu_quirks[] = {
 		.midr_value = CPU_ID_RAW(CPU_IMPL_ARM, CPU_PART_CORTEX_A75,0,0),
 		.quirk_install = install_psci_bp_hardening,
 		.flags = CPU_QUIRK_POST_DEVICE,
+	},
+	{
+		/*
+		 * Cortex-A53 erratum #843419: data corruption with hardware
+		 * DBM on revisions r0p0-r0p3.  Workaround applied in locore.S
+		 * (start_mmu): TCR_HD is not set on affected revisions.
+		 * This entry matches r0p0-r0p3 only.
+		 */
+		.midr_mask = CPU_IMPL_MASK | CPU_PART_MASK | 0xC,
+		.midr_value = CPU_ID_RAW(CPU_IMPL_ARM, CPU_PART_CORTEX_A53,0,0),
+		.quirk_install = install_cortex_a53_843419_workaround,
 	},
 	{
 		.midr_mask = CPU_IMPL_MASK | CPU_PART_MASK,
@@ -188,6 +200,17 @@ install_thunderx_bcast_tlbi_workaround(void)
 			PCPU_SET(bcast_tlbi_workaround, 1);
 		}
 	}
+}
+
+/*
+ * Cortex-A53 erratum #843419: data corruption when hardware DBM is
+ * enabled.  The workaround (avoiding TCR_HD on affected revisions)
+ * is applied in locore.S:start_mmu before the MMU is enabled.
+ * This quirk exists for awareness/documentation.
+ */
+static void
+install_cortex_a53_843419_workaround(void)
+{
 }
 
 static void

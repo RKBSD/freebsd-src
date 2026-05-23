@@ -53,6 +53,11 @@ static struct ofw_compat_data compat_data[] = {
 	{"rockchip,rk3568-pipe-grf", 1},
 	{"rockchip,rk3568-pipe-phy-grf", 1},
 	{"rockchip,rk3568-pcie3-phy-grf", 1},
+	{"rockchip,rk3528-grf", 1},
+	{"rockchip,rk3528-ioc-grf", 1},
+	{"rockchip,rk3528-pmugrf", 1},
+	{"rockchip,rk3528-usb2phy-grf", 1},
+	{"rockchip,rk3528-vop-grf", 1},
 	{NULL,             0}
 };
 

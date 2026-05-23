@@ -830,6 +830,26 @@ LENTRY(start_mmu)
 1:
 	cmp	x3, #2
 	b.ne	2f
+	/*
+	 * Cortex-A53 erratum #843419: data corruption when hardware
+	 * DBM is enabled on revisions r0p0-r0p3.  Only set HA, not HD.
+	 */
+	mrs	x4, midr_el1
+	lsr	x5, x4, #24
+	and	x5, x5, #0xff		/* Implementer */
+	cmp	x5, #0x41		/* CPU_IMPL_ARM */
+	b.ne	3f
+	ubfx	x5, x4, #4, #12	/* Part number */
+	mov	x6, #0xD03		/* CPU_PART_CORTEX_A53 */
+	cmp	x5, x6
+	b.ne	3f
+	and	x5, x4, #0xf		/* Revision */
+	cmp	x5, #4			/* r0p4+ is fixed */
+	b.ge	3f
+	/* Affected revision: only set HA, not HD */
+	orr	x2, x2, #(TCR_HA)
+	b	2f
+3:
 	orr 	x2, x2, #(TCR_HA | TCR_HD)
 2:
 	msr	tcr_el1, x2

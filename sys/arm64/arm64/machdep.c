@@ -289,7 +289,7 @@ void
 cpu_flush_dcache(void *ptr, size_t len)
 {
 
-	/* ARM64TODO TBD */
+	arm64_dcache_wb_range((vm_offset_t)ptr, (vm_size_t)len);
 }
 
 /* Get current clock frequency for the given CPU ID. */

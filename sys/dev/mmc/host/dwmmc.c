@@ -1175,6 +1175,162 @@ dwmmc_start_cmd(struct dwmmc_softc *sc, struct mmc_command *cmd)
 	WRITE4(sc, SDMMC_CMD, cmdr | SDMMC_CMD_START);
 };
 
+#ifndef MMCCAM
+static int
+dwmmc_tune(device_t brdev, device_t reqdev __unused, bool hs400 __unused)
+{
+	struct dwmmc_softc *sc;
+	uint32_t opcode;
+	const struct mmc_ios *ios;
+
+	sc = device_get_softc(brdev);
+	ios = &sc->host.ios;
+
+	if (sc->tune == NULL)
+		return (0);
+
+	switch (ios->timing) {
+	case bus_timing_mmc_hs200:
+		opcode = MMC_SEND_TUNING_BLOCK_HS200;
+		break;
+	case bus_timing_uhs_sdr50:
+	case bus_timing_uhs_sdr104:
+		opcode = MMC_SEND_TUNING_BLOCK;
+		break;
+	default:
+		return (0);
+	}
+
+	DWMMC_LOCK(sc);
+	sc->tune(sc, opcode);
+	DWMMC_UNLOCK(sc);
+
+	return (0);
+}
+
+static int
+dwmmc_retune(device_t brdev, device_t reqdev __unused, bool reset __unused)
+{
+	struct dwmmc_softc *sc;
+
+	sc = device_get_softc(brdev);
+
+	if (sc->tune == NULL || sc->retune == NULL)
+		return (0);
+
+	DWMMC_LOCK(sc);
+	sc->retune(sc);
+	DWMMC_UNLOCK(sc);
+
+	return (0);
+}
+
+/* Synchronously send a tuning command */
+static void dwmmc_tune_req_done(struct mmc_request *req)
+{
+	req->flags |= MMC_REQ_DONE;
+	wakeup(req);
+}
+
+int
+dwmmc_send_tuning_cmd(struct dwmmc_softc *sc, uint32_t opcode)
+{
+	struct mmc_request treq;
+	struct mmc_command tcmd;
+	struct mmc_data tdata;
+	uint8_t tune_blk[MMC_TUNING_LEN_HS200];
+	uint32_t cmdr, saved_intmask;
+	uint32_t saved_use_pio;
+	int reg;
+
+	DWMMC_ASSERT_LOCKED(sc);
+
+	memset(&treq, 0, sizeof(treq));
+	memset(&tcmd, 0, sizeof(tcmd));
+	memset(&tdata, 0, sizeof(tdata));
+	memset(tune_blk, 0, sizeof(tune_blk));
+
+	tcmd.opcode = opcode;
+	tcmd.arg = 0;
+	tcmd.flags = MMC_RSP_R1 | MMC_CMD_ADTC;
+	tcmd.data = &tdata;
+	tcmd.mrq = &treq;
+
+	tdata.data = tune_blk;
+	tdata.len = (opcode == MMC_SEND_TUNING_BLOCK_HS200 &&
+	    sc->host.ios.bus_width == bus_width_8) ?
+	    MMC_TUNING_LEN_HS200 : MMC_TUNING_LEN;
+	tdata.flags = MMC_DATA_READ;
+	tdata.xfer_len = 0;
+	tdata.mrq = &treq;
+
+	treq.cmd = &tcmd;
+	treq.done = dwmmc_tune_req_done;
+
+	saved_use_pio = sc->use_pio;
+	sc->use_pio = 1;
+
+	if (!saved_use_pio) {
+		reg = READ4(sc, SDMMC_CTRL);
+		reg &= ~(SDMMC_CTRL_USE_IDMAC | SDMMC_CTRL_DMA_ENABLE);
+		WRITE4(sc, SDMMC_CTRL, reg);
+		reg = READ4(sc, SDMMC_BMOD);
+		reg &= ~(SDMMC_BMOD_DE | SDMMC_BMOD_FB);
+		WRITE4(sc, SDMMC_BMOD, reg);
+		saved_intmask = READ4(sc, SDMMC_INTMASK);
+		WRITE4(sc, SDMMC_INTMASK,
+		    saved_intmask | SDMMC_INTMASK_RXDR);
+	}
+
+	reg = (DEF_MSIZE << SDMMC_FIFOTH_MSIZE_S);
+	reg |= ((sc->fifo_depth / 2) - 1) << SDMMC_FIFOTH_RXWMARK_S;
+	reg |= (sc->fifo_depth / 2) << SDMMC_FIFOTH_TXWMARK_S;
+	WRITE4(sc, SDMMC_FIFOTH, reg);
+	WRITE4(sc, SDMMC_BLKSIZ, tdata.len);
+	WRITE4(sc, SDMMC_BYTCNT, tdata.len);
+	WRITE4(sc, SDMMC_TMOUT, 0xffffffff);
+
+	cmdr = opcode;
+	cmdr |= SDMMC_CMD_RESP_EXP | SDMMC_CMD_RESP_CRC;
+	cmdr |= SDMMC_CMD_DATA_EXP | SDMMC_CMD_WAIT_PRVDATA;
+	cmdr |= SDMMC_CMD_USE_HOLD_REG;
+
+	WRITE4(sc, SDMMC_CMDARG, tcmd.arg);
+	sc->curcmd = &tcmd;
+	sc->cmd_done = 0;
+	sc->dto_rcvd = 0;
+	sc->acd_rcvd = 0;
+	wmb();
+	WRITE4(sc, SDMMC_CMD, cmdr | SDMMC_CMD_START);
+
+	while (!(treq.flags & MMC_REQ_DONE))
+		msleep(&treq, &sc->sc_mtx, 0, "dwmmctu", 0);
+
+	sc->curcmd = NULL;
+	reg = READ4(sc, SDMMC_INTMASK);
+	reg &= ~(SDMMC_INTMASK_RXDR | SDMMC_INTMASK_TXDR);
+	WRITE4(sc, SDMMC_INTMASK, reg);
+
+	sc->use_pio = saved_use_pio;
+	if (!saved_use_pio) {
+		WRITE4(sc, SDMMC_INTMASK, saved_intmask);
+		WRITE4(sc, SDMMC_DBADDR, sc->desc_ring_paddr);
+		WRITE4(sc, SDMMC_IDSTS, SDMMC_IDINTEN_MASK);
+		WRITE4(sc, SDMMC_IDINTEN, (SDMMC_IDINTEN_NI |
+					   SDMMC_IDINTEN_RI |
+					   SDMMC_IDINTEN_TI));
+		reg = READ4(sc, SDMMC_CTRL);
+		reg |= (SDMMC_CTRL_USE_IDMAC | SDMMC_CTRL_DMA_ENABLE);
+		WRITE4(sc, SDMMC_CTRL, reg);
+		reg = READ4(sc, SDMMC_BMOD);
+		reg |= (SDMMC_BMOD_DE | SDMMC_BMOD_FB);
+		WRITE4(sc, SDMMC_BMOD, reg);
+	}
+
+	return (tcmd.error != MMC_ERR_NONE) ? EIO : 0;
+}
+#endif
+
 static void
 dwmmc_next_operation(struct dwmmc_softc *sc)
 {

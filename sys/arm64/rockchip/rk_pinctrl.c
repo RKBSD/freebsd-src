@@ -1002,11 +1002,90 @@ struct rk_pinctrl_conf rk3568_conf = {
 	.get_bias_value = rk3568_get_bias_value,
 };
 
+static struct rk_pinctrl_gpio rk3528_gpio_bank[] = {
+	RK_GPIO(0, "gpio0"),
+	RK_GPIO(1, "gpio1"),
+	RK_GPIO(2, "gpio2"),
+	RK_GPIO(3, "gpio3"),
+	RK_GPIO(4, "gpio4"),
+};
+
+static struct rk_pinctrl_bank rk3528_iomux_bank[] = {
+	/*    bank sub  offs    nbits */
+	/* IOC_GRF */
+	RK_IOMUX(0, 0, 0x00000, 4),
+	RK_IOMUX(0, 1, 0x00008, 4),
+	RK_IOMUX(0, 2, 0x00010, 4),
+	RK_IOMUX(0, 3, 0x00018, 4),
+	RK_IOMUX(1, 0, 0x20020, 4),
+	RK_IOMUX(1, 1, 0x20028, 4),
+	RK_IOMUX(1, 2, 0x20030, 4),
+	RK_IOMUX(1, 3, 0x20038, 4),
+	RK_IOMUX(2, 0, 0x30040, 4),
+	RK_IOMUX(2, 1, 0x30048, 4),
+	RK_IOMUX(2, 2, 0x30050, 4),
+	RK_IOMUX(2, 3, 0x30058, 4),
+	RK_IOMUX(3, 0, 0x20060, 4),
+	RK_IOMUX(3, 1, 0x20068, 4),
+	RK_IOMUX(3, 2, 0x20070, 4),
+	RK_IOMUX(3, 3, 0x20078, 4),
+	RK_IOMUX(4, 0, 0x10080, 4),
+	RK_IOMUX(4, 1, 0x10088, 4),
+	RK_IOMUX(4, 2, 0x10090, 4),
+	RK_IOMUX(4, 3, 0x10098, 4),
+};
+
+static struct rk_pinctrl_pin_fixup rk3528_pin_fixup[] = {};
+
+static struct rk_pinctrl_pin_drive rk3528_pin_drive[] = {};
+
+static uint32_t
+rk3528_get_pd_offset(struct rk_pinctrl_softc *sc, uint32_t bank)
+{
+	switch (bank) {
+	case 0:
+		return (0x200);
+	case 1:
+		return (0x20200);
+	case 2:
+		return (0x30200);
+	case 3:
+		return (0x20200);
+	case 4:
+		return (0x10200);
+	default:
+		return (0);
+	}
+}
+
+static struct syscon *
+rk3528_get_syscon(struct rk_pinctrl_softc *sc, uint32_t bank)
+{
+	return (sc->grf);
+}
+
+struct rk_pinctrl_conf rk3528_conf = {
+	.iomux_conf = rk3528_iomux_bank,
+	.iomux_nbanks = nitems(rk3528_iomux_bank),
+	.pin_fixup = rk3528_pin_fixup,
+	.npin_fixup = nitems(rk3528_pin_fixup),
+	.pin_drive = rk3528_pin_drive,
+	.npin_drive = nitems(rk3528_pin_drive),
+	.gpio_bank = rk3528_gpio_bank,
+	.ngpio_bank = nitems(rk3528_gpio_bank),
+	.get_pd_offset = rk3528_get_pd_offset,
+	.get_syscon = rk3528_get_syscon,
+	.parse_bias = rk3568_parse_bias,
+	.resolv_bias_value = rk3568_resolv_bias_value,
+	.get_bias_value = rk3568_get_bias_value,
+};
+
 static struct ofw_compat_data compat_data[] = {
 	{"rockchip,rk3288-pinctrl", (uintptr_t)&rk3288_conf},
 	{"rockchip,rk3328-pinctrl", (uintptr_t)&rk3328_conf},
 	{"rockchip,rk3399-pinctrl", (uintptr_t)&rk3399_conf},
 	{"rockchip,rk3568-pinctrl", (uintptr_t)&rk3568_conf},
+	{"rockchip,rk3528-pinctrl", (uintptr_t)&rk3528_conf},
 	{NULL,             0}
 };
 

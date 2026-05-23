@@ -133,6 +133,29 @@
 #define	SDMMC_BACK_END_POWER_R	0x104	/* Back End Power Register */
 #define	SDMMC_DATA		0x200	/* Data FIFO Access */
 
+/* Rockchip-specific phase control registers */
+#define	SDMMC_ENABLE_SHIFT	0x110	/* Phase shift enable */
+#define	SDMMC_TIMING_CON0	0x130	/* Drive phase control */
+#define	SDMMC_TIMING_CON1	0x134	/* Sample phase control */
+
+/* Rockchip phase control register bits */
+#define	SDMMC_PHASE_DELAY_SEL		(1 << 10)
+#define	SDMMC_PHASE_DELAY_NUM_SHIFT	2
+#define	SDMMC_PHASE_DELAY_NUM_MASK	(0xff << SDMMC_PHASE_DELAY_NUM_SHIFT)
+#define	SDMMC_PHASE_DEGREE_MASK		0x3
+#define	SDMMC_PHASE_HIWORD_MASK		0x07ff
+#define	SDMMC_PHASE_HIWORD_SHIFT	1
+
+/* HIWORD_UPDATE: upper 16 bits = mask, lower 16 bits = value */
+#define	SDMMC_HIWORD_UPDATE(val, mask, shift) \
+	((val) << (shift) | (mask) << ((shift) + 16))
+
+/* USRID values */
+#define	SDMMC_USRID_INTER_PHASE	0x20230001
+
+/* Clock generator divider (RK3288/RK3528) */
+#define	RK3288_CLKGEN_DIV	2
+
 /* eMMC */
 #define	EMMCP_MPSBEGIN0			0x1200	/*  */
 #define	EMMCP_SEND0			0x1204	/*  */

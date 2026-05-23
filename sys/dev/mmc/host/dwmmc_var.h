@@ -70,6 +70,8 @@ struct dwmmc_softc {
 	struct timeout_task	card_delayed_task;/* Card insert delayed task */
 
 	int			(*update_ios)(struct dwmmc_softc *sc, struct mmc_ios *ios);
+	int			(*tune)(struct dwmmc_softc *sc, uint32_t opcode);
+	int			(*retune)(struct dwmmc_softc *sc);
 
 	bus_dma_tag_t		desc_tag;
 	bus_dmamap_t		desc_map;
@@ -90,14 +92,24 @@ struct dwmmc_softc {
 
 	clk_t			biu;
 	clk_t			ciu;
+	clk_t			ciu_drive;
+	clk_t			ciu_sample;
 	hwreset_t		hwreset;
 	regulator_t		vmmc;
 	regulator_t		vqmmc;
+
+	/* Rockchip phase/tuning fields */
+	uint32_t		usrid;
+	int			default_sample_phase;
+	int			last_degree;
+	int			num_phases;
+	bool			use_v2_tuning;
 };
 
 DECLARE_CLASS(dwmmc_driver);
 
 int dwmmc_attach(device_t);
 int dwmmc_detach(device_t);
+int dwmmc_send_tuning_cmd(struct dwmmc_softc *sc, uint32_t opcode);
 
 #endif

@@ -1,0 +1,50 @@
+/dts-v1/;
+
+#include "rk3528.dtsi"
+
+/ {
+	model = "Radxa ROCK 2F (FreeBSD)";
+	compatible = "radxa,rock-2f", "rockchip,rk3528";
+
+	chosen {
+		stdout-path = "serial2:1500000n8";
+	};
+
+	memory {
+		device_type = "memory";
+		reg = <0 0x00000000 0 0x40000000>; /* 1GB, U-Boot may override */
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		optee@8400000 {
+			reg = <0x0 0x08400000 0x0 0x800000>;
+			no-map;
+		};
+	};
+
+	vcc_sd: sdmmc-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_sd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio0 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+};
+
+&uart2 {
+	status = "okay";
+};
+
+&sdmmc {
+	bus-width = <4>;
+	cap-sd-highspeed;
+	disable-wp;
+	max-frequency = <150000000>;
+	vmmc-supply = <&vcc_sd>;
+	status = "okay";
+};

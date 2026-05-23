@@ -53,42 +53,60 @@ struct snps_softc {
 };
 
 /*
- * To use early printf on 64 bits Allwinner SoC, add to kernel config
- * options SOCDEV_PA=0x0
- * options SOCDEV_VA=0x40000000
- * options EARLY_PRINTF
+ * To use early printf, add to kernel config:
  *
- * To use early printf on 32 bits Allwinner SoC, add to kernel config
- * options SOCDEV_PA=0x01C00000
- * options SOCDEV_VA=0x10000000
- * options EARLY_PRINTF
+ *   Allwinner 64-bit:
+ *     options SOCDEV_PA=0x01C28000
+ *     options SOCDEV_VA=0x40000000
+ *     options EARLY_PRINTF
  *
- * remove the if 0
-*/
-#if 0
+ *   Allwinner 32-bit:
+ *     options SOCDEV_PA=0x01C28000
+ *     options SOCDEV_VA=0x10000000
+ *     options EARLY_PRINTF
+ *
+ *   Rockchip RK3528 (DW APB UART2 at 0xffa00000):
+ *     options SOCDEV_PA=0xffa00000
+ *     options EARLY_PRINTF
+ */
 #ifdef EARLY_PRINTF
+
+#ifdef SOCDEV_PA
+#include <machine/machdep.h>
+#else
+#include <machine/vmparam.h>
+#endif
+
+uintptr_t socdev_va = 0;
+
 static void
 uart_snps_early_putc(int c)
 {
+//#if defined(__aarch64__) && defined(SOCDEV_PA)
 	volatile uint32_t *stat;
 	volatile uint32_t *tx;
 
-#ifdef ALLWINNER_64
-	stat = (uint32_t *) (SOCDEV_VA + 0x1C2807C);
-	tx = (uint32_t *) (SOCDEV_VA + 0x1C28000);
-#endif
-#ifdef ALLWINNER_32
-	stat = (uint32_t *) (SOCDEV_VA + 0x2807C);
-	tx = (uint32_t *) (SOCDEV_VA + 0x28000);
-#endif
-
-	while ((*stat & (1 << 2)) == 0)
-		continue;
+	/*
+	 * ARM64: DW APB UART (Rockchip RK35xx).
+	 * U-Boot has already initialised UART2.  Uses the SOCDEV
+	 * mapping created by locore.S:create_pagetables, accessible
+	 * via the runtime socdev_va pointer.
+	 *
+	 * DW APB UART with reg-shift=2, reg-io-width=4:
+	 *   THR  at offset 0x00
+	 *   LSR  at offset 0x14  (register 5 << 2)
+	 *   THRE at bit 5
+	 */
+	stat = (uint32_t *)(socdev_va + 0x14);
+	tx   = (uint32_t *)(socdev_va + 0x00);
+	while ((*stat & (1 << 5)) == 0) {
+		__asm __volatile("dmb sy" ::: "memory");
+	}
 	*tx = c;
+	__asm __volatile("dmb sy" ::: "memory");
 }
 early_putc_t *early_putc = uart_snps_early_putc;
 #endif /* EARLY_PRINTF */
-#endif
 
 static kobj_method_t snps_methods[] = {
 	KOBJMETHOD(uart_probe,		ns8250_bus_probe),

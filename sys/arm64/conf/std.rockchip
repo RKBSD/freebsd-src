@@ -5,6 +5,7 @@
 # SoC support
 options 	SOC_ROCKCHIP_RK3328
 options 	SOC_ROCKCHIP_RK3399
+options 	SOC_ROCKCHIP_RK3528
 options 	SOC_ROCKCHIP_RK3568
 
 # GPIO / PINCTRL
@@ -54,6 +55,12 @@ device		rk_dwmmc
 device		rk_emmcphy
 
 options 	FDT
+# Early UART output via uart_dev_snps.c for RK3528 UART2.
+options 	SOCDEV_PA=0xffa00000	# Physical base of UART2
+options 	EARLY_PRINTF		# Early UART output for debugging
 
 # DTBs
 makeoptions	MODULES_EXTRA+="dtb/rockchip"
+#options VERBOSE_SYSINIT
+options DDB
+options KDB
