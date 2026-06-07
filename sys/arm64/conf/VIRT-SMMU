@@ -1,0 +1,15 @@
+#
+# VIRT-SMMU -- QEMU virt machine with FreeBSD bhyve / IOMMU support
+#
+
+#NO_UNIVERSE
+
+cpu		ARM64
+ident		VIRT-SMMU
+
+include		"std.arm64"
+include		"std.dev"
+include		"std.virt"
+
+options		IOMMU
+device		vmm

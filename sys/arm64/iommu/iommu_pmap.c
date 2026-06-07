@@ -753,6 +753,80 @@ out:
 	return (rv);
 }
 
+int
+smmu_pmap_enter_s2(struct smmu_pmap *pmap, vm_offset_t va, vm_paddr_t pa,
+    vm_prot_t prot, vm_memattr_t memattr)
+{
+	pd_entry_t *pde;
+	pt_entry_t new_l3;
+	pt_entry_t orig_l3 __diagused;
+	pt_entry_t *l3;
+	vm_page_t mpte;
+	int lvl;
+	int rv;
+
+	KASSERT(va < VM_MAXUSER_ADDRESS, ("wrong address space"));
+	KASSERT((va & PAGE_MASK) == 0, ("va is misaligned"));
+	KASSERT((pa & PAGE_MASK) == 0, ("pa is misaligned"));
+
+	new_l3 = (pt_entry_t)(pa | ATTR_AF | ATTR_SH(ATTR_SH_IS) |
+	    IOMMU_L3_PAGE);
+	switch (memattr) {
+	case VM_MEMATTR_DEVICE:
+	case VM_MEMATTR_DEVICE_NP:
+		new_l3 |= ATTR_S2_MEMATTR(ATTR_S2_MEMATTR_DEVICE_nGnRnE);
+		new_l3 |= ATTR_S2_XN(ATTR_S2_XN_ALL);
+		break;
+	case VM_MEMATTR_UNCACHEABLE:
+		new_l3 |= ATTR_S2_MEMATTR(ATTR_S2_MEMATTR_NC);
+		break;
+	case VM_MEMATTR_WRITE_THROUGH:
+		new_l3 |= ATTR_S2_MEMATTR(ATTR_S2_MEMATTR_WB);
+		break;
+	case VM_MEMATTR_WRITE_BACK:
+	default:
+		new_l3 |= ATTR_S2_MEMATTR(ATTR_S2_MEMATTR_WB);
+		break;
+	}
+	if ((prot & VM_PROT_WRITE) != 0)
+		new_l3 |= ATTR_S2_S2AP(ATTR_S2_S2AP_WRITE);
+	if ((prot & VM_PROT_READ) != 0)
+		new_l3 |= ATTR_S2_S2AP(ATTR_S2_S2AP_READ);
+	if ((prot & VM_PROT_EXECUTE) == 0)
+		new_l3 |= ATTR_S2_XN(ATTR_S2_XN_ALL);
+
+	CTR2(KTR_PMAP, "pmap_s2_enter: %.16lx -> %.16lx", va, pa);
+
+	SMMU_PMAP_LOCK(pmap);
+retry:
+	pde = smmu_pmap_pde(pmap, va, &lvl);
+	if (pde != NULL && lvl == 2) {
+		l3 = smmu_pmap_l2_to_l3(pde, va);
+	} else {
+		mpte = _pmap_alloc_l3(pmap, smmu_l2_pindex(va));
+		if (mpte == NULL) {
+			CTR0(KTR_PMAP, "pmap_s2_enter: mpte == NULL");
+			rv = KERN_RESOURCE_SHORTAGE;
+			goto out;
+		}
+		goto retry;
+	}
+
+	orig_l3 = smmu_pmap_load(l3);
+	KASSERT(!smmu_pmap_l3_valid(orig_l3), ("l3 is valid"));
+
+	smmu_pmap_store(l3, new_l3);
+	cpu_dcache_wb_range(l3, sizeof(pt_entry_t));
+	smmu_pmap_resident_count_inc(pmap, 1);
+	dsb(ishst);
+
+	rv = KERN_SUCCESS;
+out:
+	SMMU_PMAP_UNLOCK(pmap);
+
+	return (rv);
+}
+
 /*
  * Remove a single SMMU entry.
  */

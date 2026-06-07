@@ -76,6 +76,7 @@
 #define PASSTHRU_MMIO_MAX 3
 
 static int pcifd = -1;
+static int passthru_debug;
 
 SET_DECLARE(passthru_dev_set, struct passthru_dev);
 
@@ -344,9 +345,19 @@ cfginitmsi(struct passthru_softc *sc)
 		/* Mask all table entries */
 		for (i = 0; i < pi->pi_msix.table_count; i++) {
 			pi->pi_msix.table[i].vector_control |=
-						PCIM_MSIX_VCTRL_MASK;
+			    PCIM_MSIX_VCTRL_MASK;
 		}
+		if (passthru_debug)
+			warnx("passthru %d/%d/%d: MSI-X cap %#x table bar %d off %#x count %d pba bar %d off %#x",
+			    sel.pc_bus, sel.pc_dev, sel.pc_func,
+			    sc->psc_msix.capoff, pi->pi_msix.table_bar,
+			    pi->pi_msix.table_offset, pi->pi_msix.table_count,
+			    pi->pi_msix.pba_bar, pi->pi_msix.pba_offset);
 	}
+	if (passthru_debug && sc->psc_msi.capoff != 0)
+		warnx("passthru %d/%d/%d: MSI cap %#x msgctrl %#x emulated %d",
+		    sel.pc_bus, sel.pc_dev, sel.pc_func, sc->psc_msi.capoff,
+		    sc->psc_msi.msgctrl, sc->psc_msi.emulated);
 
 #ifdef LEGACY_SUPPORT
 	/*
@@ -506,6 +517,12 @@ msix_table_write(struct passthru_softc *sc, uint64_t offset, int size,
 		/* If the entry is masked, don't set it up */
 		if ((entry->vector_control & PCIM_MSIX_VCTRL_MASK) == 0 ||
 		    (vector_control & PCIM_MSIX_VCTRL_MASK) == 0) {
+			if (passthru_debug)
+				warnx("passthru %d/%d/%d: MSI-X table write idx %d addr %#jx msg %#x vecctl %#x",
+				    sc->psc_sel.pc_bus, sc->psc_sel.pc_dev,
+				    sc->psc_sel.pc_func, index,
+				    (uintmax_t)entry->addr, entry->msg_data,
+				    entry->vector_control);
 			(void)vm_setup_pptdev_msix(sc->psc_pi->pi_vmctx,
 			    sc->psc_sel.pc_bus, sc->psc_sel.pc_dev,
 			    sc->psc_sel.pc_func, index, entry->addr,
@@ -549,6 +566,11 @@ init_msix_table(struct passthru_softc *sc)
 	assert(pbm.pbm_bar_off == 0);
 	pi->pi_msix.mapped_addr = (uint8_t *)(uintptr_t)pbm.pbm_map_base;
 	pi->pi_msix.mapped_size = pbm.pbm_map_length;
+	if (passthru_debug)
+		warnx("passthru %d/%d/%d: mapped MSI-X BAR%d base %#jx len %#jx memattr %d",
+		    b, s, f, pi->pi_msix.table_bar,
+		    (uintmax_t)pbm.pbm_map_base, (uintmax_t)pbm.pbm_map_length,
+		    pbm.pbm_memattr);
 
 	table_offset = rounddown2(pi->pi_msix.table_offset, 4096);
 
@@ -556,10 +578,13 @@ init_msix_table(struct passthru_softc *sc)
 	table_size += pi->pi_msix.table_count * MSIX_TABLE_ENTRY_SIZE;
 	table_size = roundup2(table_size, 4096);
 
+#ifndef __aarch64__
 	/*
 	 * Unmap any pages not containing the table, we do not need to emulate
 	 * accesses to them.  Avoid releasing address space to help ensure that
-	 * a buggy out-of-bounds access causes a crash.
+	 * a buggy out-of-bounds access causes a crash.  On arm64, ppt MMIO
+	 * mappings can still fall back through these BAR handlers, so keep the
+	 * non-table pages readable there.
 	 */
 	if (table_offset != 0)
 		if (mprotect(pi->pi_msix.mapped_addr, table_offset,
@@ -571,6 +596,7 @@ init_msix_table(struct passthru_softc *sc)
 		    pi->pi_msix.mapped_size - (table_offset + table_size),
 		    PROT_NONE) != 0)
 			warn("Failed to unmap MSI-X table BAR region");
+#endif
 
 	return (0);
 }
@@ -958,6 +984,8 @@ passthru_init(struct pci_devinst *pi, nvlist_t *nvl)
 	error = 1;
 
 	memflags = vm_get_memflags(pi->pi_vmctx);
+	if (getenv("BHYVE_PASSTHRU_DEBUG") != NULL)
+		passthru_debug = 1;
 	if (!(memflags & VM_MEM_F_WIRED)) {
 		warnx("passthru requires guest memory to be wired");
 		return (error);
@@ -991,6 +1019,8 @@ passthru_init(struct pci_devinst *pi, nvlist_t *nvl)
 		    bus, slot, func);
 		goto done;
 	}
+	if (passthru_debug)
+		warnx("passthru %d/%d/%d: assigned to vm", bus, slot, func);
 
 	sc = calloc(1, sizeof(struct passthru_softc));
 
@@ -1136,11 +1166,19 @@ passthru_cfgwrite_default(struct passthru_softc *sc, struct pci_devinst *pi,
 		pci_emul_capwrite(pi, coff, bytes, val, sc->psc_msi.capoff,
 		    PCIY_MSI);
 		error = vm_setup_pptdev_msi(pi->pi_vmctx, sc->psc_sel.pc_bus,
-			sc->psc_sel.pc_dev, sc->psc_sel.pc_func,
-			pi->pi_msi.addr, pi->pi_msi.msg_data,
-			pi->pi_msi.maxmsgnum);
+		    sc->psc_sel.pc_dev, sc->psc_sel.pc_func, pi->pi_msi.addr,
+		    pi->pi_msi.msg_data, pi->pi_msi.maxmsgnum);
+		if (passthru_debug)
+			warnx("passthru %02x:%02x.%x: setup MSI addr %#jx msg %#jx num %d error %d",
+			    sc->psc_sel.pc_bus, sc->psc_sel.pc_dev,
+			    sc->psc_sel.pc_func, (uintmax_t)pi->pi_msi.addr,
+			    (uintmax_t)pi->pi_msi.msg_data, pi->pi_msi.maxmsgnum,
+			    error);
 		if (error != 0)
-			err(1, "vm_setup_pptdev_msi");
+			warnx("vm_setup_pptdev_msi failed for "
+			    "%02x:%02x.%x: %d",
+			    sc->psc_sel.pc_bus, sc->psc_sel.pc_dev,
+			    sc->psc_sel.pc_func, error);
 		return (0);
 	}
 
@@ -1156,9 +1194,21 @@ passthru_cfgwrite_default(struct passthru_softc *sc, struct pci_devinst *pi,
 				    pi->pi_msix.table[i].addr,
 				    pi->pi_msix.table[i].msg_data,
 				    pi->pi_msix.table[i].vector_control);
+				if (passthru_debug)
+					warnx("passthru %02x:%02x.%x: setup MSI-X idx %d addr %#jx msg %#x vecctl %#x error %d",
+					    sc->psc_sel.pc_bus, sc->psc_sel.pc_dev,
+					    sc->psc_sel.pc_func, i,
+					    (uintmax_t)pi->pi_msix.table[i].addr,
+					    pi->pi_msix.table[i].msg_data,
+					    pi->pi_msix.table[i].vector_control,
+					    error);
 
 				if (error)
-					err(1, "vm_setup_pptdev_msix");
+					warnx("vm_setup_pptdev_msix failed for "
+					    "%02x:%02x.%x vector %d: %d",
+					    sc->psc_sel.pc_bus,
+					    sc->psc_sel.pc_dev,
+					    sc->psc_sel.pc_func, i, error);
 			}
 		} else {
 			error = vm_disable_pptdev_msix(pi->pi_vmctx,

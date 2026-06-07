@@ -33,6 +33,8 @@
 #ifndef	_ARM64_IOMMU_SMMUVAR_H_
 #define	_ARM64_IOMMU_SMMUVAR_H_
 
+#include <sys/bitstring.h>
+
 #include <arm64/iommu/iommu_pmap.h>
 
 #define	SMMU_DEVSTR		"ARM System Memory Management Unit"
@@ -56,7 +58,12 @@ struct smmu_domain {
 	u_int entries_cnt;
 	struct smmu_cd			*cd;
 	struct smmu_pmap		p;
+	int				stage;
+#define	SMMU_DOMAIN_STAGE1	1
+#define	SMMU_DOMAIN_STAGE2	2
 	uint16_t			asid;
+	uint16_t			vmid;
+	uint32_t			ipa_bits;
 };
 
 struct smmu_ctx {
@@ -169,6 +176,9 @@ struct smmu_softc {
 	bitstr_t			*asid_set;
 	int				asid_set_size;
 	struct mtx			asid_set_mutex;
+	bitstr_t			*vmid_set;
+	int				vmid_set_size;
+	struct mtx			vmid_set_mutex;
 	struct smmu_unit		unit;
 	uintptr_t			xref;
 };
@@ -182,5 +192,16 @@ int smmu_detach(device_t dev);
 struct smmu_ctx *smmu_ctx_lookup_by_sid(device_t dev, u_int sid);
 bool smmu_quirks_check(device_t dev, u_int sid, uint8_t event_id,
     uintptr_t input_addr);
+struct iommu_domain *smmu_vmm_domain_alloc(struct iommu_unit *iommu,
+    vm_paddr_t maxaddr);
+void smmu_vmm_domain_free(struct iommu_domain *iodom);
+int smmu_vmm_ctx_alloc(struct iommu_domain *iodom, device_t child,
+    struct iommu_ctx **ioctxp);
+void smmu_vmm_ctx_free(struct iommu_ctx *ioctx);
+int smmu_vmm_map(struct iommu_domain *iodom, vm_offset_t va, vm_page_t *ma,
+    bus_size_t size, vm_prot_t prot);
+int smmu_vmm_unmap(struct iommu_domain *iodom, vm_offset_t va,
+    bus_size_t size);
+int smmu_vmm_invalidate_tlb(struct iommu_domain *iodom);
 
 #endif /* _ARM64_IOMMU_SMMUVAR_H_ */

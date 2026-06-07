@@ -1,0 +1,14 @@
+#
+# SOM_RK3399 -- FriendlyElec SOM-RK3399 (RK3399) kernel configuration file
+#
+
+cpu		ARM64
+ident		SOM_RK3399
+
+include		"std.arm64"
+include		"std.dev"
+include		"std.rockchip"
+
+options 	SOC_ROCKCHIP_RK3399
+device		ure			# RealTek RTL8152 USB to Fast Ethernet
+makeoptions	MODULES_EXTRA+="dtb/rockchip"

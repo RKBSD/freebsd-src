@@ -39,6 +39,8 @@ SRCS+=	vgic.c \
 	vgic_if.h \
 	vgic_if.c \
 	vgic_v3.c \
+	vmm_iommu.c \
+	ppt.c \
 	vtimer.c
 
 CLEANFILES+=	vmm_nvhe_exception.o vmm_nvhe.o

@@ -52,6 +52,7 @@ const char *vm_capstrmap[] = {
 
 const cap_ioctl_t vm_ioctl_cmds[] = {
 	VM_COMMON_IOCTLS,
+	VM_PPT_IOCTLS,
 	VM_MD_IOCTLS,
 };
 size_t vm_ioctl_ncmds = nitems(vm_ioctl_cmds);

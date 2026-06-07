@@ -1,6 +1,8 @@
 SRCS+=	\
 	fdt.c		\
 	mem_aarch64.c	\
+	pci_passthru.c	\
+	pci_passthru_quirks.c	\
 	rtc_pl031.c	\
 	uart_pl011.c
 

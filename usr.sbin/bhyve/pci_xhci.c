@@ -645,7 +645,7 @@ pci_xhci_deassert_interrupt(struct pci_xhci_softc *sc)
 {
 
 	if (!pci_msi_enabled(sc->xsc_pi))
-		pci_lintr_assert(sc->xsc_pi);
+		pci_lintr_deassert(sc->xsc_pi);
 }
 
 static void

@@ -227,6 +227,12 @@ load_bootrom(struct vmctx *ctx, const char *path, uint64_t *elrp)
 		err(1, "mmap(%s)", path);
 	(void)close(fd);
 	memcpy(gptr, data, size);
+	/*
+	 * With wired guest memory, the stage-2 executable mapping may already
+	 * exist before the bootrom is copied.  Keep the instruction side
+	 * coherent with the bytes just written.
+	 */
+	__builtin___clear_cache(gptr, (char *)gptr + size);
 
 	if (munmap(data, size) != 0)
 		err(1, "munmap(%s)", path);

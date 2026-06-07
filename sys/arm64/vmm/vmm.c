@@ -40,6 +40,7 @@
 #include <sys/queue.h>
 #include <sys/rwlock.h>
 #include <sys/sched.h>
+#include <sys/sglist.h>
 #include <sys/smp.h>
 #include <sys/sysctl.h>
 
@@ -50,6 +51,7 @@
 #include <vm/vm_map.h>
 #include <vm/vm_extern.h>
 #include <vm/vm_param.h>
+#include <vm/vm_pager.h>
 
 #include <machine/armreg.h>
 #include <machine/cpu.h>
@@ -72,6 +74,8 @@
 #include "mmu.h"
 
 #include "io/vgic.h"
+#include "io/iommu.h"
+#include "io/ppt.h"
 #include "io/vtimer.h"
 
 struct vcpu {
@@ -128,6 +132,7 @@ struct vm {
 	volatile cpuset_t halted_cpus;		/* (x) cpus in a hard halt */
 	struct vmspace	*vmspace;		/* (o) guest's address space */
 	struct vm_mem	mem;			/* (i) guest memory */
+	void		*iommu;			/* (x) iommu-specific data */
 	char		name[VM_MAX_NAMELEN];	/* (o) virtual machine name */
 	struct vcpu	**vcpu;			/* (i) guest vcpus */
 	struct vmm_mmio_region mmio_region[VM_MAX_MMIO_REGIONS];
@@ -156,6 +161,10 @@ SYSCTL_NODE(_hw, OID_AUTO, vmm, CTLFLAG_RW, NULL, NULL);
 static int vmm_ipinum;
 SYSCTL_INT(_hw_vmm, OID_AUTO, ipinum, CTLFLAG_RD, &vmm_ipinum, 0,
     "IPI vector used for vcpu notifications");
+
+static int vmm_ppt_debug;
+SYSCTL_INT(_hw_vmm, OID_AUTO, ppt_debug, CTLFLAG_RWTUN, &vmm_ppt_debug, 0,
+    "Enable verbose VMM passthrough debug logging");
 
 struct vmm_regs {
 	uint64_t	id_aa64afr0;
@@ -568,6 +577,11 @@ vm_cleanup(struct vm *vm, bool destroy)
 	} else
 		vm_assert_memseg_xlocked(vm);
 
+	ppt_unassign_all(vm);
+	if (vm->iommu != NULL) {
+		iommu_destroy_domain(vm->iommu);
+		vm->iommu = NULL;
+	}
 
 	vgic_detach_from_vm(vm->cookie);
 
@@ -622,6 +636,222 @@ const char *
 vm_name(struct vm *vm)
 {
 	return (vm->name);
+}
+
+int
+vm_map_mmio(struct vm *vm, vm_paddr_t gpa, size_t len, vm_paddr_t hpa)
+{
+	struct sglist *sg;
+	vm_object_t obj;
+	int error;
+
+	sg = sglist_alloc(1, M_WAITOK);
+	error = sglist_append_phys(sg, hpa, len);
+	KASSERT(error == 0, ("error %d appending physaddr to sglist", error));
+
+	obj = vm_pager_allocate(OBJT_SG, sg, len, VM_PROT_RW, 0, NULL);
+	sglist_free(sg);
+	if (obj == NULL)
+		return (ENOMEM);
+
+	VM_OBJECT_WLOCK(obj);
+	error = vm_object_set_memattr(obj, VM_MEMATTR_DEVICE);
+	VM_OBJECT_WUNLOCK(obj);
+	if (error != KERN_SUCCESS) {
+		vm_object_deallocate(obj);
+		return (EFAULT);
+	}
+
+	error = vm_map_find(&vm->vmspace->vm_map, obj, 0, &gpa, len, 0,
+	    VMFS_NO_SPACE, VM_PROT_RW, VM_PROT_RW, 0);
+	if (error != KERN_SUCCESS) {
+		vm_object_deallocate(obj);
+		return (EFAULT);
+	}
+	return (0);
+}
+
+int
+vm_unmap_mmio(struct vm *vm, vm_paddr_t gpa, size_t len)
+{
+
+	vm_map_remove(&vm->vmspace->vm_map, gpa, gpa + len);
+	return (0);
+}
+
+static int
+vm_iommu_map(struct vm *vm)
+{
+	struct vm_mem_map *mm;
+	vm_paddr_t gpa, hpa, start;
+	uint64_t pages;
+	int error, i;
+
+	sx_assert(&vm->mem.mem_segs_lock, SX_LOCKED);
+
+	for (i = 0; i < VM_MAX_MEMMAPS; i++) {
+		mm = &vm->mem.mem_maps[i];
+		if (mm->len == 0 || !vm_memseg_sysmem(vm, mm->segid))
+			continue;
+		KASSERT((mm->flags & VM_MEMMAP_F_IOMMU) == 0,
+		    ("iommu map found invalid memmap %#lx/%#lx/%#x",
+		    mm->gpa, mm->len, mm->flags));
+		if ((mm->flags & VM_MEMMAP_F_WIRED) == 0)
+			return (EINVAL);
+		mm->flags |= VM_MEMMAP_F_IOMMU;
+		start = mm->gpa;
+		pages = 0;
+		if (vmm_ppt_debug)
+			printf("vmm: iommu map vm %s seg %d gpa %#jx len %#jx\n",
+			    vm_name(vm), mm->segid, (uintmax_t)mm->gpa,
+			    (uintmax_t)mm->len);
+
+		for (gpa = mm->gpa; gpa < mm->gpa + mm->len;
+		    gpa += PAGE_SIZE) {
+			hpa = pmap_extract(vmspace_pmap(vm->vmspace), gpa);
+			if (hpa == 0)
+				return (EFAULT);
+			KASSERT(vm_page_wired(PHYS_TO_VM_PAGE(hpa)),
+			    ("vm_iommu_map: vm %p gpa %jx hpa %jx not wired",
+			    vm, (uintmax_t)gpa, (uintmax_t)hpa));
+			error = iommu_create_mapping(vm->iommu, gpa, hpa,
+			    PAGE_SIZE);
+			if (error != 0)
+				return (error);
+			pages++;
+		}
+		if (vmm_ppt_debug)
+			printf("vmm: iommu mapped vm %s gpa %#jx-%#jx pages %ju\n",
+			    vm_name(vm), (uintmax_t)start,
+			    (uintmax_t)(start + mm->len), (uintmax_t)pages);
+	}
+
+	return (iommu_invalidate_tlb(vm->iommu));
+}
+
+static int
+vm_iommu_unmap(struct vm *vm)
+{
+	struct vm_mem_map *mm;
+	vm_paddr_t gpa;
+	int error, i;
+
+	sx_assert(&vm->mem.mem_segs_lock, SX_LOCKED);
+
+	for (i = 0; i < VM_MAX_MEMMAPS; i++) {
+		mm = &vm->mem.mem_maps[i];
+		if (mm->len == 0 || !vm_memseg_sysmem(vm, mm->segid) ||
+		    (mm->flags & VM_MEMMAP_F_IOMMU) == 0)
+			continue;
+		mm->flags &= ~VM_MEMMAP_F_IOMMU;
+		KASSERT((mm->flags & VM_MEMMAP_F_WIRED) != 0,
+		    ("iommu unmap found invalid memmap %#lx/%#lx/%#x",
+		    mm->gpa, mm->len, mm->flags));
+
+		for (gpa = mm->gpa; gpa < mm->gpa + mm->len;
+		    gpa += PAGE_SIZE) {
+			error = iommu_remove_mapping(vm->iommu, gpa,
+			    PAGE_SIZE);
+			if (error != 0)
+				return (error);
+		}
+	}
+
+	return (iommu_invalidate_tlb(vm->iommu));
+}
+
+int
+vm_unassign_pptdev(struct vm *vm, int bus, int slot, int func)
+{
+	int error;
+
+	error = ppt_unassign_device(vm, bus, slot, func);
+	if (error != 0)
+		return (error);
+
+	if (ppt_assigned_devices(vm) == 0) {
+		error = vm_iommu_unmap(vm);
+		iommu_destroy_domain(vm->iommu);
+		vm->iommu = NULL;
+	}
+
+	return (error);
+}
+
+int
+vm_assign_pptdev(struct vm *vm, int bus, int slot, int func)
+{
+	vm_paddr_t maxaddr;
+	int error;
+	bool map;
+
+	map = false;
+	if (ppt_assigned_devices(vm) == 0) {
+		KASSERT(vm->iommu == NULL,
+		    ("vm_assign_pptdev: iommu must be NULL"));
+		maxaddr = vmm_sysmem_maxaddr(vm);
+		vm->iommu = iommu_create_domain(maxaddr);
+		if (vm->iommu == NULL)
+			return (ENXIO);
+		if (vmm_ppt_debug)
+			printf("vmm: created iommu domain %p for vm %s maxaddr %#jx\n",
+			    vm->iommu, vm_name(vm), (uintmax_t)maxaddr);
+		map = true;
+	}
+
+	if (vmm_ppt_debug)
+		printf("vmm: assign ppt %d/%d/%d to vm %s\n", bus, slot, func,
+		    vm_name(vm));
+	error = ppt_assign_device(vm, bus, slot, func);
+	if (error == 0 && map)
+		error = vm_iommu_map(vm);
+	if (error != 0 && ppt_assigned_devices(vm) != 0)
+		(void)ppt_unassign_device(vm, bus, slot, func);
+	if (error != 0 && map) {
+		(void)vm_iommu_unmap(vm);
+		iommu_destroy_domain(vm->iommu);
+		vm->iommu = NULL;
+	}
+	if (vmm_ppt_debug)
+		printf("vmm: assign ppt %d/%d/%d result %d\n", bus, slot, func,
+		    error);
+	return (error);
+}
+
+void *
+vm_iommu_domain(struct vm *vm)
+{
+	return (vm->iommu);
+}
+
+bool
+vmm_is_pptdev(int bus, int slot, int func)
+{
+	const char *names[] = { "pptdevs", "pptdevs2", "pptdevs3", NULL };
+	char *cp, *cp2, *val;
+	int b, f, i, n, s;
+	bool found;
+
+	found = false;
+	for (i = 0; names[i] != NULL && !found; i++) {
+		cp = val = kern_getenv(names[i]);
+		while (cp != NULL && *cp != '\0') {
+			if ((cp2 = strchr(cp, ' ')) != NULL)
+				*cp2 = '\0';
+
+			n = sscanf(cp, "%d/%d/%d", &b, &s, &f);
+			if (n == 3 && bus == b && slot == s && func == f) {
+				found = true;
+				break;
+			}
+
+			if (cp2 != NULL)
+				*cp2++ = ' ';
+			cp = cp2;
+		}
+		freeenv(val);
+	}
+	return (found);
 }
 
 int

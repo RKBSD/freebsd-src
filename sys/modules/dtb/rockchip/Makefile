@@ -18,6 +18,7 @@ DTS=	\
 	rockchip/rk3328-rock64.dts \
 	rockchip/rk3399-firefly.dts \
 	rockchip/rk3399-rockpro64.dts \
+	rockchip/rk3399-som-rk3399.dts \
 	rockchip/rk3566-quartz64-a.dts \
 	rockchip/rk3568-nanopi-r5s.dts \
 	rockchip/rk3566-radxa-zero-3e.dts \

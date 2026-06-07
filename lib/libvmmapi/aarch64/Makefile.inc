@@ -1,1 +1,2 @@
-SRCS+=	vmmapi_machdep.c
+SRCS+=	ppt.c			\
+	vmmapi_machdep.c

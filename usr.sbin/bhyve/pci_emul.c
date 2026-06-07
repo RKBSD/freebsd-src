@@ -1988,6 +1988,19 @@ pci_lintr_permitted(struct pci_devinst *pi)
 		(cmd & PCIM_CMD_INTxDIS)));
 }
 
+static void
+pci_lintr_set_status(struct pci_devinst *pi, bool asserted)
+{
+	uint16_t status;
+
+	status = pci_get_cfgdata16(pi, PCIR_STATUS);
+	if (asserted)
+		status |= PCIM_STATUS_INTxSTATE;
+	else
+		status &= ~PCIM_STATUS_INTxSTATE;
+	pci_set_cfgdata16(pi, PCIR_STATUS, status);
+}
+
 void
 pci_lintr_request(struct pci_devinst *pi)
 {
@@ -2046,6 +2059,7 @@ pci_lintr_assert(struct pci_devinst *pi)
 	if (pi->pi_lintr.state == IDLE) {
 		if (pci_lintr_permitted(pi)) {
 			pi->pi_lintr.state = ASSERTED;
+			pci_lintr_set_status(pi, true);
 			pci_irq_assert(pi);
 		} else
 			pi->pi_lintr.state = PENDING;
@@ -2062,6 +2076,7 @@ pci_lintr_deassert(struct pci_devinst *pi)
 	pthread_mutex_lock(&pi->pi_lintr.lock);
 	if (pi->pi_lintr.state == ASSERTED) {
 		pi->pi_lintr.state = IDLE;
+		pci_lintr_set_status(pi, false);
 		pci_irq_deassert(pi);
 	} else if (pi->pi_lintr.state == PENDING)
 		pi->pi_lintr.state = IDLE;
@@ -2074,10 +2089,12 @@ pci_lintr_update(struct pci_devinst *pi)
 
 	pthread_mutex_lock(&pi->pi_lintr.lock);
 	if (pi->pi_lintr.state == ASSERTED && !pci_lintr_permitted(pi)) {
+		pci_lintr_set_status(pi, false);
 		pci_irq_deassert(pi);
 		pi->pi_lintr.state = PENDING;
 	} else if (pi->pi_lintr.state == PENDING && pci_lintr_permitted(pi)) {
 		pi->pi_lintr.state = ASSERTED;
+		pci_lintr_set_status(pi, true);
 		pci_irq_assert(pi);
 	}
 	pthread_mutex_unlock(&pi->pi_lintr.lock);

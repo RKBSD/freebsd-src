@@ -380,30 +380,30 @@
 #define	STE1_INSTCFG_S		50
 
 #define	STE2_S2VMID_S		0
-#define	STE2_S2VMID_M		(0xffff << STE2_S2VMID_S)
+#define	STE2_S2VMID_M		(0xffffUL << STE2_S2VMID_S)
 #define	STE2_S2T0SZ_S		32 /* Size of IPA input region */
-#define	STE2_S2T0SZ_M		(0x3f << STE2_S2T0SZ_S)
+#define	STE2_S2T0SZ_M		(0x3fUL << STE2_S2T0SZ_S)
 #define	STE2_S2SL0_S		38 /* Starting level of stage 2 tt walk */
-#define	STE2_S2SL0_M		(0x3 << STE2_S2SL0_S)
+#define	STE2_S2SL0_M		(0x3UL << STE2_S2SL0_S)
 #define	STE2_S2IR0_S		40
-#define	STE2_S2IR0_M		(0x3 << STE2_S2IR0_S)
+#define	STE2_S2IR0_M		(0x3UL << STE2_S2IR0_S)
 #define	STE2_S2OR0_S		42
-#define	STE2_S2OR0_M		(0x3 << STE2_S2OR0_S)
+#define	STE2_S2OR0_M		(0x3UL << STE2_S2OR0_S)
 #define	STE2_S2SH0_S		44
-#define	STE2_S2SH0_M		(0x3 << STE2_S2SH0_S)
+#define	STE2_S2SH0_M		(0x3UL << STE2_S2SH0_S)
 #define	STE2_S2TG_S		46
-#define	STE2_S2TG_M		(0x3 << STE2_S2TG_S)
+#define	STE2_S2TG_M		(0x3UL << STE2_S2TG_S)
 #define	STE2_S2PS_S		48 /* Physical address Size */
-#define	STE2_S2PS_M		(0x7 << STE2_S2PS_S)
-#define	STE2_S2AA64		(1 << 51) /* Stage 2 tt is AArch64 */
-#define	STE2_S2ENDI		(1 << 52) /* Stage 2 tt endianness */
-#define	STE2_S2AFFD		(1 << 53) /* Stage 2 Access Flag Fault Disable*/
-#define	STE2_S2PTW		(1 << 54) /* Protected Table Walk */
-#define	STE2_S2S		(1 << 57)
-#define	STE2_S2R		(1 << 58)
+#define	STE2_S2PS_M		(0x7UL << STE2_S2PS_S)
+#define	STE2_S2AA64		(1UL << 51) /* Stage 2 tt is AArch64 */
+#define	STE2_S2ENDI		(1UL << 52) /* Stage 2 tt endianness */
+#define	STE2_S2AFFD		(1UL << 53) /* Stage 2 Access Flag Fault Disable*/
+#define	STE2_S2PTW		(1UL << 54) /* Protected Table Walk */
+#define	STE2_S2S		(1UL << 57)
+#define	STE2_S2R		(1UL << 58)
 
 #define	STE3_S2TTB_S		4 /* Address of Translation Table base */
-#define	STE3_S2TTB_M		(0xffffffffffff << STE3_S2TTB_S)
+#define	STE3_S2TTB_M		(0xffffffffffffUL << STE3_S2TTB_S)
 
 #define	CD0_T0SZ_S		0 /* VA region size covered by TT0. */
 #define	CD0_T0SZ_M		(0x3f << CD0_T0SZ_S)

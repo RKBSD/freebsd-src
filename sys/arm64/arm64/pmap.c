@@ -9643,7 +9643,16 @@ bool
 pmap_is_valid_memattr(pmap_t pmap __unused, vm_memattr_t mode)
 {
 
-	return (mode >= VM_MEMATTR_DEVICE && mode <= VM_MEMATTR_WRITE_THROUGH);
+	switch (mode) {
+	case VM_MEMATTR_DEVICE_nGnRnE:
+	case VM_MEMATTR_UNCACHEABLE:
+	case VM_MEMATTR_WRITE_BACK:
+	case VM_MEMATTR_WRITE_THROUGH:
+	case VM_MEMATTR_DEVICE_nGnRE:
+		return (true);
+	default:
+		return (false);
+	}
 }
 
 static void *

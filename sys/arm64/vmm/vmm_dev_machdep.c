@@ -47,6 +47,7 @@
 #include <dev/vmm/vmm_dev.h>
 #include <dev/vmm/vmm_mem.h>
 
+#include "io/ppt.h"
 #include "io/vgic.h"
 
 const struct vmmdev_ioctl vmmdev_machdep_ioctls[] = {
@@ -56,9 +57,18 @@ const struct vmmdev_ioctl vmmdev_machdep_ioctls[] = {
 
 	VMMDEV_IOCTL(VM_ATTACH_VGIC,
 	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
+	VMMDEV_IOCTL(VM_BIND_PPTDEV,
+	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
+	VMMDEV_IOCTL(VM_UNBIND_PPTDEV,
+	    VMMDEV_IOCTL_XLOCK_MEMSEGS | VMMDEV_IOCTL_LOCK_ALL_VCPUS),
+	VMMDEV_IOCTL(VM_MAP_PPTDEV_MMIO, VMMDEV_IOCTL_LOCK_ALL_VCPUS),
+	VMMDEV_IOCTL(VM_UNMAP_PPTDEV_MMIO, VMMDEV_IOCTL_LOCK_ALL_VCPUS),
 
 	VMMDEV_IOCTL(VM_GET_VGIC_VERSION, 0),
 	VMMDEV_IOCTL(VM_RAISE_MSI, 0),
+	VMMDEV_IOCTL(VM_PPTDEV_MSI, 0),
+	VMMDEV_IOCTL(VM_PPTDEV_MSIX, 0),
+	VMMDEV_IOCTL(VM_PPTDEV_DISABLE_MSIX, 0),
 	VMMDEV_IOCTL(VM_ASSERT_IRQ, 0),
 	VMMDEV_IOCTL(VM_DEASSERT_IRQ, 0),
 };
@@ -75,6 +85,10 @@ vmmdev_machdep_ioctl(struct vm *vm, struct vcpu *vcpu, u_long cmd, caddr_t data,
 	struct vm_exception *vmexc;
 	struct vm_gla2gpa *gg;
 	struct vm_msi *vmsi;
+	struct vm_pptdev *pptdev;
+	struct vm_pptdev_mmio *pptmmio;
+	struct vm_pptdev_msi *pptmsi;
+	struct vm_pptdev_msix *pptmsix;
 	int error;
 
 	error = 0;
@@ -115,6 +129,44 @@ vmmdev_machdep_ioctl(struct vm *vm, struct vcpu *vcpu, u_long cmd, caddr_t data,
 	case VM_ATTACH_VGIC:
 		vgic = (struct vm_vgic_descr *)data;
 		error = vm_attach_vgic(vm, vgic);
+		break;
+	case VM_BIND_PPTDEV:
+		pptdev = (struct vm_pptdev *)data;
+		error = vm_assign_pptdev(vm, pptdev->bus, pptdev->slot,
+		    pptdev->func);
+		break;
+	case VM_UNBIND_PPTDEV:
+		pptdev = (struct vm_pptdev *)data;
+		error = vm_unassign_pptdev(vm, pptdev->bus, pptdev->slot,
+		    pptdev->func);
+		break;
+	case VM_MAP_PPTDEV_MMIO:
+		pptmmio = (struct vm_pptdev_mmio *)data;
+		error = ppt_map_mmio(vm, pptmmio->bus, pptmmio->slot,
+		    pptmmio->func, pptmmio->gpa, pptmmio->len,
+		    pptmmio->hpa);
+		break;
+	case VM_UNMAP_PPTDEV_MMIO:
+		pptmmio = (struct vm_pptdev_mmio *)data;
+		error = ppt_unmap_mmio(vm, pptmmio->bus, pptmmio->slot,
+		    pptmmio->func, pptmmio->gpa, pptmmio->len);
+		break;
+	case VM_PPTDEV_MSI:
+		pptmsi = (struct vm_pptdev_msi *)data;
+		error = ppt_setup_msi(vm, pptmsi->bus, pptmsi->slot,
+		    pptmsi->func, pptmsi->addr, pptmsi->msg,
+		    pptmsi->numvec);
+		break;
+	case VM_PPTDEV_MSIX:
+		pptmsix = (struct vm_pptdev_msix *)data;
+		error = ppt_setup_msix(vm, pptmsix->bus, pptmsix->slot,
+		    pptmsix->func, pptmsix->idx, pptmsix->addr, pptmsix->msg,
+		    pptmsix->vector_control);
+		break;
+	case VM_PPTDEV_DISABLE_MSIX:
+		pptdev = (struct vm_pptdev *)data;
+		error = ppt_disable_msix(vm, pptdev->bus, pptdev->slot,
+		    pptdev->func);
 		break;
 	case VM_RAISE_MSI:
 		vmsi = (struct vm_msi *)data;

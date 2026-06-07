@@ -162,6 +162,10 @@ MALLOC_DEFINE(M_SMMU, "SMMU", SMMU_DEVSTR);
 
 #define	dprintf(fmt, ...)
 
+static int smmu_pci_get_sid(device_t child, uintptr_t *xref0, u_int *sid0);
+static int smmu_set_buswide(device_t dev, struct smmu_domain *domain,
+    struct smmu_ctx *ctx);
+
 struct smmu_event {
 	int ident;
 	char *str;
@@ -482,6 +486,15 @@ make_cmd(struct smmu_softc *sc, uint64_t *cmd,
 	cmd[0] = entry->opcode << CMD_QUEUE_OPCODE_S;
 
 	switch (entry->opcode) {
+	case CMD_TLBI_S2_IPA:
+		cmd[0] |= (uint64_t)entry->tlbi.vmid << 32;
+		cmd[1] = entry->tlbi.addr & TLBI_1_ADDR_M;
+		if (entry->tlbi.leaf)
+			cmd[1] |= TLBI_1_LEAF;
+		break;
+	case CMD_TLBI_S12_VMALL:
+		cmd[0] |= (uint64_t)entry->tlbi.vmid << 32;
+		break;
 	case CMD_TLBI_NH_VA:
 		cmd[0] |= (uint64_t)entry->tlbi.asid << TLBI_0_ASID_S;
 		cmd[1] = entry->tlbi.addr & TLBI_1_ADDR_M;
@@ -657,6 +670,17 @@ smmu_tlbi_asid(struct smmu_softc *sc, uint16_t asid)
 }
 
 static void
+smmu_tlbi_vmid(struct smmu_softc *sc, uint16_t vmid)
+{
+	struct smmu_cmdq_entry cmd;
+
+	cmd.opcode = CMD_TLBI_S12_VMALL;
+	cmd.tlbi.vmid = vmid;
+	smmu_cmdq_enqueue_cmd(sc, &cmd);
+	smmu_sync(sc);
+}
+
+static void
 smmu_tlbi_va(struct smmu_softc *sc, vm_offset_t va, uint16_t asid)
 {
 	struct smmu_cmdq_entry cmd;
@@ -667,6 +691,18 @@ smmu_tlbi_va(struct smmu_softc *sc, vm_offset_t va, uint16_t asid)
 	cmd.tlbi.vmid = 0;
 	cmd.tlbi.leaf = true; /* We change only L3. */
 	cmd.tlbi.addr = va;
+	smmu_cmdq_enqueue_cmd(sc, &cmd);
+}
+
+static void
+smmu_tlbi_ipa(struct smmu_softc *sc, vm_offset_t ipa, uint16_t vmid)
+{
+	struct smmu_cmdq_entry cmd;
+
+	cmd.opcode = CMD_TLBI_S2_IPA;
+	cmd.tlbi.vmid = vmid;
+	cmd.tlbi.leaf = true;
+	cmd.tlbi.addr = ipa;
 	smmu_cmdq_enqueue_cmd(sc, &cmd);
 }
 
@@ -767,6 +803,64 @@ smmu_init_ste_s1(struct smmu_softc *sc, struct smmu_cd *cd,
 	return (0);
 }
 
+static uint64_t
+smmu_s2ps_bits(struct smmu_softc *sc)
+{
+	switch (sc->oas) {
+	case 32:
+		return (0x0UL << STE2_S2PS_S);
+	case 36:
+		return (0x1UL << STE2_S2PS_S);
+	case 40:
+		return (0x2UL << STE2_S2PS_S);
+	case 42:
+		return (0x3UL << STE2_S2PS_S);
+	case 44:
+		return (0x4UL << STE2_S2PS_S);
+	case 52:
+		return (0x6UL << STE2_S2PS_S);
+	case 48:
+	default:
+		return (0x5UL << STE2_S2PS_S);
+	}
+}
+
+static int
+smmu_init_ste_s2(struct smmu_softc *sc, struct smmu_domain *domain,
+    uint32_t sid, uint64_t *ste)
+{
+	struct smmu_pmap *p;
+	uint64_t val;
+
+	p = &domain->p;
+
+	ste[1] = STE1_EATS_ABORT | STE1_SHCFG_INCOMING;
+	ste[2] = (uint64_t)domain->vmid << STE2_S2VMID_S;
+	ste[2] |= ((uint64_t)(64 - domain->ipa_bits) << STE2_S2T0SZ_S);
+	ste[2] |= (0x2UL << STE2_S2SL0_S);	/* 4KB, L0 root. */
+	ste[2] |= (0x1UL << STE2_S2IR0_S);	/* WB, RA/WA. */
+	ste[2] |= (0x1UL << STE2_S2OR0_S);	/* WB, RA/WA. */
+	ste[2] |= (0x3UL << STE2_S2SH0_S);	/* Inner-shareable. */
+	ste[2] |= (0x0UL << STE2_S2TG_S);	/* 4KB granule. */
+	ste[2] |= smmu_s2ps_bits(sc);
+	ste[2] |= STE2_S2AA64 | STE2_S2AFFD;
+	ste[3] = p->sp_l0_paddr & STE3_S2TTB_M;
+	ste[4] = 0;
+	ste[5] = 0;
+	ste[6] = 0;
+	ste[7] = 0;
+
+	val = STE0_VALID | STE0_CONFIG_S2_TRANS;
+
+	smmu_invalidate_sid(sc, sid);
+	ste[0] = val;
+	dsb(sy);
+	smmu_invalidate_sid(sc, sid);
+	smmu_prefetch_sid(sc, sid);
+
+	return (0);
+}
+
 static uint64_t *
 smmu_get_ste_addr(struct smmu_softc *sc, int sid)
 {
@@ -789,7 +883,8 @@ smmu_get_ste_addr(struct smmu_softc *sc, int sid)
 }
 
 static int
-smmu_init_ste(struct smmu_softc *sc, struct smmu_cd *cd, int sid, bool bypass)
+smmu_init_ste(struct smmu_softc *sc, struct smmu_domain *domain, int sid,
+    bool bypass)
 {
 	uint64_t *addr;
 
@@ -797,8 +892,10 @@ smmu_init_ste(struct smmu_softc *sc, struct smmu_cd *cd, int sid, bool bypass)
 
 	if (bypass)
 		smmu_init_ste_bypass(sc, sid, addr);
+	else if (domain->stage == SMMU_DOMAIN_STAGE2)
+		smmu_init_ste_s2(sc, domain, sid, addr);
 	else
-		smmu_init_ste_s1(sc, cd, sid, addr);
+		smmu_init_ste_s1(sc, domain->cd, sid, addr);
 
 	smmu_sync(sc);
 
@@ -1520,6 +1617,15 @@ smmu_init_asids(struct smmu_softc *sc)
 	mtx_init(&sc->asid_set_mutex, "asid set", NULL, MTX_SPIN);
 }
 
+static void
+smmu_init_vmids(struct smmu_softc *sc)
+{
+
+	sc->vmid_set_size = (1 << sc->vmid_bits);
+	sc->vmid_set = bit_alloc(sc->vmid_set_size, M_SMMU, M_WAITOK);
+	mtx_init(&sc->vmid_set_mutex, "vmid set", NULL, MTX_SPIN);
+}
+
 static int
 smmu_asid_alloc(struct smmu_softc *sc, int *new_asid)
 {
@@ -1543,6 +1649,31 @@ smmu_asid_free(struct smmu_softc *sc, int asid)
 	mtx_lock_spin(&sc->asid_set_mutex);
 	bit_clear(sc->asid_set, asid);
 	mtx_unlock_spin(&sc->asid_set_mutex);
+}
+
+static int
+smmu_vmid_alloc(struct smmu_softc *sc, int *new_vmid)
+{
+
+	mtx_lock_spin(&sc->vmid_set_mutex);
+	bit_ffc(sc->vmid_set, sc->vmid_set_size, new_vmid);
+	if (*new_vmid == -1) {
+		mtx_unlock_spin(&sc->vmid_set_mutex);
+		return (ENOMEM);
+	}
+	bit_set(sc->vmid_set, *new_vmid);
+	mtx_unlock_spin(&sc->vmid_set_mutex);
+
+	return (0);
+}
+
+static void
+smmu_vmid_free(struct smmu_softc *sc, int vmid)
+{
+
+	mtx_lock_spin(&sc->vmid_set_mutex);
+	bit_clear(sc->vmid_set, vmid);
+	mtx_unlock_spin(&sc->vmid_set_mutex);
 }
 
 /*
@@ -1573,6 +1704,7 @@ smmu_attach(device_t dev)
 	}
 
 	smmu_init_asids(sc);
+	smmu_init_vmids(sc);
 
 	error = smmu_init_queues(sc);
 	if (error) {
@@ -1709,6 +1841,7 @@ smmu_domain_alloc(device_t dev, struct iommu_unit *iommu)
 	}
 
 	domain->asid = (uint16_t)new_asid;
+	domain->stage = SMMU_DOMAIN_STAGE1;
 
 	smmu_pmap_pinit(&domain->p);
 
@@ -1735,6 +1868,59 @@ smmu_domain_alloc(device_t dev, struct iommu_unit *iommu)
 	 */
 	iodom->end = MAXADDR_48BIT;
 
+	return (iodom);
+}
+
+struct iommu_domain *
+smmu_vmm_domain_alloc(struct iommu_unit *iommu, vm_paddr_t maxaddr)
+{
+	struct iommu_domain *iodom;
+	struct smmu_domain *domain;
+	struct smmu_softc *sc;
+	struct smmu_unit *unit;
+	uint32_t ipa_bits;
+	int error, new_vmid;
+
+	unit = (struct smmu_unit *)iommu;
+	sc = device_get_softc(unit->dev);
+
+	if ((sc->features & SMMU_FEATURE_S2P) == 0)
+		return (NULL);
+	if ((sc->pgsizes & PAGE_SIZE) == 0 || PAGE_SIZE != 4096)
+		return (NULL);
+
+	if (maxaddr <= (1UL << 32))
+		ipa_bits = 32;
+	else if (maxaddr <= (1UL << 36))
+		ipa_bits = 36;
+	else if (maxaddr <= (1UL << 40))
+		ipa_bits = 40;
+	else
+		return (NULL);
+	if (ipa_bits > sc->ias || ipa_bits > sc->oas)
+		return (NULL);
+
+	domain = malloc(sizeof(*domain), M_SMMU, M_WAITOK | M_ZERO);
+	error = smmu_vmid_alloc(sc, &new_vmid);
+	if (error != 0) {
+		free(domain, M_SMMU);
+		return (NULL);
+	}
+
+	domain->stage = SMMU_DOMAIN_STAGE2;
+	domain->vmid = (uint16_t)new_vmid;
+	domain->ipa_bits = ipa_bits;
+	smmu_pmap_pinit(&domain->p);
+	smmu_tlbi_vmid(sc, domain->vmid);
+
+	LIST_INIT(&domain->ctx_list);
+	IOMMU_LOCK(iommu);
+	LIST_INSERT_HEAD(&unit->domain_list, domain, next);
+	IOMMU_UNLOCK(iommu);
+
+	iodom = &domain->iodom;
+	iommu_domain_init(iommu, iodom, NULL);
+	iodom->end = MIN((iommu_gaddr_t)maxaddr, MAXADDR_48BIT);
 	return (iodom);
 }
 
@@ -1765,6 +1951,163 @@ smmu_domain_free(device_t dev, struct iommu_domain *iodom)
 	free(domain, M_SMMU);
 }
 
+void
+smmu_vmm_domain_free(struct iommu_domain *iodom)
+{
+	struct smmu_domain *domain;
+	struct smmu_softc *sc;
+
+	if (iodom == NULL)
+		return;
+
+	sc = device_get_softc(iodom->iommu->dev);
+	domain = (struct smmu_domain *)iodom;
+
+	IOMMU_LOCK(iodom->iommu);
+	LIST_REMOVE(domain, next);
+	IOMMU_UNLOCK(iodom->iommu);
+
+	smmu_pmap_remove_pages(&domain->p);
+	smmu_pmap_release(&domain->p);
+	smmu_tlbi_vmid(sc, domain->vmid);
+	smmu_vmid_free(sc, domain->vmid);
+	iommu_domain_fini(iodom);
+	free(domain, M_SMMU);
+}
+
+int
+smmu_vmm_map(struct iommu_domain *iodom, vm_offset_t va, vm_page_t *ma,
+    bus_size_t size, vm_prot_t prot)
+{
+	struct smmu_domain *domain;
+	struct smmu_softc *sc;
+	vm_paddr_t pa;
+	int error, i;
+
+	sc = device_get_softc(iodom->iommu->dev);
+	domain = (struct smmu_domain *)iodom;
+
+	for (i = 0; size > 0; size -= PAGE_SIZE) {
+		pa = VM_PAGE_TO_PHYS(ma[i++]);
+		error = smmu_pmap_enter_s2(&domain->p, va, pa, prot,
+		    VM_MEMATTR_WRITE_BACK);
+		if (error != 0)
+			return (error);
+		smmu_tlbi_ipa(sc, va, domain->vmid);
+		va += PAGE_SIZE;
+	}
+	smmu_sync(sc);
+	return (0);
+}
+
+int
+smmu_vmm_unmap(struct iommu_domain *iodom, vm_offset_t va, bus_size_t size)
+{
+	struct smmu_domain *domain;
+	struct smmu_softc *sc;
+	int error;
+
+	sc = device_get_softc(iodom->iommu->dev);
+	domain = (struct smmu_domain *)iodom;
+
+	error = 0;
+	for (; size > 0; size -= PAGE_SIZE, va += PAGE_SIZE) {
+		if (smmu_pmap_remove(&domain->p, va) != 0) {
+			error = ENOENT;
+			break;
+		}
+		smmu_tlbi_ipa(sc, va, domain->vmid);
+	}
+	smmu_sync(sc);
+	return (error);
+}
+
+int
+smmu_vmm_invalidate_tlb(struct iommu_domain *iodom)
+{
+	struct smmu_domain *domain;
+	struct smmu_softc *sc;
+
+	sc = device_get_softc(iodom->iommu->dev);
+	domain = (struct smmu_domain *)iodom;
+	smmu_tlbi_vmid(sc, domain->vmid);
+	return (0);
+}
+
+int
+smmu_vmm_ctx_alloc(struct iommu_domain *iodom, device_t child,
+    struct iommu_ctx **ioctxp)
+{
+	struct smmu_domain *domain;
+	struct smmu_ctx *ctx;
+	struct smmu_softc *sc;
+	devclass_t pci_class;
+	u_int sid;
+	int error;
+
+	domain = (struct smmu_domain *)iodom;
+	sc = device_get_softc(iodom->iommu->dev);
+
+	ctx = malloc(sizeof(*ctx), M_SMMU, M_WAITOK | M_ZERO);
+	ctx->dev = child;
+	ctx->domain = domain;
+	ctx->ioctx.domain = iodom;
+
+	pci_class = devclass_find("pci");
+	if (device_get_devclass(device_get_parent(child)) == pci_class) {
+		error = smmu_pci_get_sid(child, NULL, &sid);
+		if (error != 0) {
+			free(ctx, M_SMMU);
+			return (error);
+		}
+		ctx->sid = sid;
+		ctx->ioctx.rid = pci_get_rid(child);
+		ctx->vendor = pci_get_vendor(child);
+		ctx->device = pci_get_device(child);
+	} else {
+		free(ctx, M_SMMU);
+		return (ENXIO);
+	}
+
+	if (sc->features & SMMU_FEATURE_2_LVL_STREAM_TABLE) {
+		error = smmu_init_l1_entry(sc, ctx->sid);
+		if (error != 0) {
+			free(ctx, M_SMMU);
+			return (error);
+		}
+	}
+
+	IOMMU_DOMAIN_LOCK(iodom);
+	LIST_INSERT_HEAD(&domain->ctx_list, ctx, next);
+	IOMMU_DOMAIN_UNLOCK(iodom);
+
+	smmu_init_ste(sc, domain, ctx->sid, false);
+	if (iommu_is_buswide_ctx(iodom->iommu, pci_get_bus(child)))
+		smmu_set_buswide(iodom->iommu->dev, domain, ctx);
+
+	*ioctxp = &ctx->ioctx;
+	return (0);
+}
+
+void
+smmu_vmm_ctx_free(struct iommu_ctx *ioctx)
+{
+	struct smmu_ctx *ctx;
+	struct smmu_softc *sc;
+
+	if (ioctx == NULL)
+		return;
+
+	ctx = (struct smmu_ctx *)ioctx;
+	sc = device_get_softc(ioctx->domain->iommu->dev);
+
+	smmu_deinit_ste(sc, ctx->sid);
+	IOMMU_DOMAIN_LOCK(ioctx->domain);
+	LIST_REMOVE(ctx, next);
+	IOMMU_DOMAIN_UNLOCK(ioctx->domain);
+	free(ctx, M_SMMU);
+}
+
 static int
 smmu_set_buswide(device_t dev, struct smmu_domain *domain,
     struct smmu_ctx *ctx)
@@ -1775,7 +2118,7 @@ smmu_set_buswide(device_t dev, struct smmu_domain *domain,
 	sc = device_get_softc(dev);
 
 	for (i = 0; i < PCI_SLOTMAX; i++)
-		smmu_init_ste(sc, domain->cd, (ctx->sid | i), ctx->bypass);
+		smmu_init_ste(sc, domain, (ctx->sid | i), ctx->bypass);
 
 	return (0);
 }
@@ -1843,7 +2186,7 @@ smmu_ctx_init(device_t dev, struct iommu_ctx *ioctx)
 		if (err)
 			return (err);
 
-		ioctx->rid = pci_get_rid(dev);
+		ioctx->rid = pci_get_rid(ctx->dev);
 		ctx->sid = sid;
 		ctx->vendor = pci_get_vendor(ctx->dev);
 		ctx->device = pci_get_device(ctx->dev);
@@ -1862,7 +2205,7 @@ smmu_ctx_init(device_t dev, struct iommu_ctx *ioctx)
 	 * 0x600 sata
 	 */
 
-	smmu_init_ste(sc, domain->cd, ctx->sid, ctx->bypass);
+	smmu_init_ste(sc, domain, ctx->sid, ctx->bypass);
 
 	if (device_get_devclass(device_get_parent(ctx->dev)) == pci_class)
 		if (iommu_is_buswide_ctx(iodom->iommu, pci_get_bus(ctx->dev)))

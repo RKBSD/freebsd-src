@@ -41,6 +41,7 @@
 #include <sys/mutex.h>
 #include <sys/rman.h>
 #include <sys/smp.h>
+#include <sys/sysctl.h>
 
 #include <vm/vm.h>
 #include <vm/pmap.h>
@@ -83,6 +84,20 @@
 #define VGIC_SHR_I_NUM		(VGIC_SPI_NUM)
 
 MALLOC_DEFINE(M_VGIC_V3, "ARM VMM VGIC V3", "ARM VMM VGIC V3");
+
+SYSCTL_DECL(_hw_vmm);
+SYSCTL_NODE(_hw_vmm, OID_AUTO, vgic, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "ARM VMM virtual GIC");
+
+static int vgic_msi_debug;
+SYSCTL_INT(_hw_vmm_vgic, OID_AUTO, msi_debug, CTLFLAG_RWTUN,
+    &vgic_msi_debug, 0, "Enable verbose VGIC MSI debug logging");
+
+static int vgic_msi_debug_limit = 32;
+SYSCTL_INT(_hw_vmm_vgic, OID_AUTO, msi_debug_limit, CTLFLAG_RWTUN,
+    &vgic_msi_debug_limit, 0, "Maximum VGIC MSI events to log per boot");
+
+static int vgic_msi_debug_count;
 
 /* TODO: Move to softc */
 struct vgic_v3_virt_features {
@@ -2089,13 +2104,34 @@ vgic_v3_inject_msi(device_t dev, struct hyp *hyp, uint64_t msg, uint64_t addr)
 
 	/* This is a 4 byte register */
 	if (addr < vgic->dist_start || addr + 4 > vgic->dist_end) {
+		if (vgic_msi_debug &&
+		    vgic_msi_debug_count < vgic_msi_debug_limit) {
+			vgic_msi_debug_count++;
+			printf("vgic: reject msi #%d addr %#jx msg %#jx dist %#jx-%#jx\n",
+			    vgic_msi_debug_count, (uintmax_t)addr,
+			    (uintmax_t)msg, (uintmax_t)vgic->dist_start,
+			    (uintmax_t)vgic->dist_end);
+		}
 		return (EINVAL);
 	}
 
 	reg = addr - vgic->dist_start;
-	if (reg != GICD_SETSPI_NSR)
+	if (reg != GICD_SETSPI_NSR) {
+		if (vgic_msi_debug &&
+		    vgic_msi_debug_count < vgic_msi_debug_limit) {
+			vgic_msi_debug_count++;
+			printf("vgic: reject msi #%d reg %#jx addr %#jx msg %#jx\n",
+			    vgic_msi_debug_count, (uintmax_t)reg,
+			    (uintmax_t)addr, (uintmax_t)msg);
+		}
 		return (EINVAL);
+	}
 
+	if (vgic_msi_debug && vgic_msi_debug_count < vgic_msi_debug_limit) {
+		vgic_msi_debug_count++;
+		printf("vgic: inject msi #%d irq %ju addr %#jx\n",
+		    vgic_msi_debug_count, (uintmax_t)msg, (uintmax_t)addr);
+	}
 	return (INJECT_IRQ(hyp, -1, msg, true));
 }
 

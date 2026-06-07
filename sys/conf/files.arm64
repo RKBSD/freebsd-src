@@ -152,6 +152,8 @@ arm64/vmm/vmm_vhe_exception.S			optional vmm
 arm64/vmm/io/vgic.c				optional vmm
 arm64/vmm/io/vgic_v3.c				optional vmm
 arm64/vmm/io/vgic_if.m				optional vmm
+arm64/vmm/io/vmm_iommu.c			optional vmm iommu
+arm64/vmm/io/ppt.c				optional vmm iommu pci
 arm64/vmm/io/vtimer.c				optional vmm
 dev/vmm/vmm_dev.c				optional vmm
 dev/vmm/vmm_mem.c				optional vmm

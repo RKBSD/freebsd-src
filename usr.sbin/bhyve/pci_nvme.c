@@ -2408,9 +2408,9 @@ nvme_write_read_ram(struct pci_nvme_softc *sc,
 	uint16_t status;
 
 	if (is_write)
-		dir = NVME_COPY_TO_PRP;
-	else
 		dir = NVME_COPY_FROM_PRP;
+	else
+		dir = NVME_COPY_TO_PRP;
 
 	status = 0;
 	if (nvme_prp_memcpy(sc->nsc_pi->pi_vmctx, prp1, prp2,
